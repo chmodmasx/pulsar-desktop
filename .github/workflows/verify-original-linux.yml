@@ -1,0 +1,135 @@
+name: Verify Wayland fix against original Linux packaging
+
+# Experimental, unsigned, downloadable CI artifact. No upstream release,
+# publishing, secrets, or changes to the official multi-platform pipeline.
+on:
+  push:
+    branches: ['verify/wayland-original-stack']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: original-stack-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  APPIMAGE_EXTRACT_AND_RUN: '1'
+
+jobs:
+  appimage:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install release-equivalent Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get remove -y libunwind-14-dev || true
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file cmake clang libclang-dev \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+            patchelf libudev-dev libmpv-dev libxkbcommon-dev libfuse2 \
+            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
+            libavdevice-dev libavfilter-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libx11-dev libasound2-dev libpulse-dev \
+            libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
+            libxss-dev libxtst-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
+            libwayland-dev libdbus-1-dev libjack-jackd2-0 \
+            gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-pipewire gstreamer1.0-vaapi
+          gst-inspect-1.0 --version
+          dpkg-query -W gstreamer1.0-pipewire libgstreamer1.0-0 libmpv-dev
+          gst-inspect-1.0 pipewiresrc
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+          key: verify-original-stack-v1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - name: Fetch original locked dependencies
+        run: cargo fetch --locked
+      - name: Frontend checks
+        run: |
+          bun install --frozen-lockfile
+          bun run check
+          bun run test:unit
+      - name: Test desktop capture crate
+        run: cargo test --locked -p pulsar-capture
+      - name: Stamp experimental version and fetch media resources
+        run: |
+          bun scripts/bump-version.mjs 0.42.1-check.1
+          cargo metadata --offline --format-version 1 > /dev/null
+          bun scripts/fetch-ffmpeg.mjs
+          cargo build --locked --release -p pulsar-render
+          mkdir -p src-tauri/resources
+          cp target/release/pulsar-render src-tauri/resources/
+      - name: Test Wayland capability negotiation
+        run: |
+          bun run build
+          # caps.rs lives in the library; a binary filter silently runs zero tests.
+          cargo test --locked --release --color never -p pulsar-tauri --lib wayland_stream_caps 2>&1 | tee "$RUNNER_TEMP/wayland-caps-tests.log"
+          grep -F 'test result: ok. 4 passed; 0 failed;' "$RUNNER_TEMP/wayland-caps-tests.log"
+      - name: Stage coherent GStreamer plugins
+        run: |
+          src="/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/gstreamer-1.0"
+          dst="$RUNNER_TEMP/gst-plugins"
+          mkdir -p "$dst"
+          for p in coreelements videoconvert videotestsrc pipewire x264 videoparsersbad rtp udp vaapi; do
+            cp "$src/libgst$p.so" "$dst/"
+          done
+          for p in nvcodec; do
+            if [ -f "$src/libgst$p.so" ]; then cp "$src/libgst$p.so" "$dst/"; else echo "::notice::Optional plugin $p unavailable"; fi
+          done
+          echo "GSTREAMER_PLUGINS_DIR=$dst" >> "$GITHUB_ENV"
+          jack="$(readlink -f "/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/libjack.so.0")"
+          test -f "$jack"
+          jq -n --arg jack "$jack" '{
+            bundle: {createUpdaterArtifacts: false, linux: {appimage: {
+              bundleMediaFramework: true, files: {
+                "/usr/bin/gst-launch-1.0": "/usr/bin/gst-launch-1.0",
+                "/usr/bin/gst-inspect-1.0": "/usr/bin/gst-inspect-1.0",
+                "/usr/lib/libjack.so.0": $jack
+              }
+            }}}
+          }' > "$RUNNER_TEMP/appimage.conf.json"
+      - name: Build original-style unsigned Linux packages
+        run: bun run tauri build --bundles appimage,deb --config "$RUNNER_TEMP/appimage.conf.json"
+      - name: Inspect DEB ELF requirements and package metadata
+        run: |
+          shopt -s nullglob
+          debs=(target/release/bundle/deb/*.deb)
+          test "${#debs[@]}" -eq 1
+          mkdir -p dist "$RUNNER_TEMP/deb-root"
+          cp "${debs[0]}" dist/
+          dpkg-deb -x "${debs[0]}" "$RUNNER_TEMP/deb-root"
+          {
+            dpkg-deb -f "${debs[0]}" Package Version Architecture Depends
+            for bin in "$RUNNER_TEMP/deb-root/usr/bin/pulsar" "$RUNNER_TEMP/deb-root/usr/lib/Pulsar/resources/pulsar-render"; do
+              test -f "$bin"
+              echo "=== $bin ==="
+              readelf -d "$bin" | grep NEEDED
+              ldd "$bin"
+            done
+            dpkg-query -W libmpv1 libavcodec58 libavformat58 libavutil56 libavfilter7 libavdevice58 || true
+          } | tee dist/deb-dependencies.txt
+      - name: Verify original-style AppImage
+        run: |
+          shopt -s nullglob
+          images=(target/release/bundle/appimage/*.AppImage)
+          test "${#images[@]}" -eq 1
+          cp "${images[0]}" dist/
+          # Use the stricter test only in this validation branch.
+          scripts/appimage/smoke.sh "${images[0]}" ubuntu:22.04 ubuntu:26.04
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: original-linux-stack-verification
+          path: dist/
+          if-no-files-found: warn
+          retention-days: 14

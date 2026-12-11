@@ -57,9 +57,16 @@ inst $base
 cd /tmp
 check() {
 	echo "--- $1"
-	out="$(/Pulsar.AppImage --selftest 2>&1)" || true
+	if ! out="$(/Pulsar.AppImage --selftest 2>&1)"; then
+		echo "$out"
+		return 1
+	fi
 	echo "$out"
-	! grep -q '^FAIL\|error while loading shared libraries' <<<"$out"
+	! grep -q '^FAIL\|error while loading shared libraries' <<<"$out" &&
+		grep -q '^PASS resources:' <<<"$out" &&
+		grep -q '^PASS ffmpeg:' <<<"$out" &&
+		grep -q '^PASS pulsar-render:' <<<"$out" &&
+		grep -q '^PASS gst x264 ' <<<"$out"
 }
 check "$PRETTY_NAME, no libva/libjack (bundled copies)"
 # shellcheck disable=SC2086
