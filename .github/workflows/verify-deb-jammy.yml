@@ -1,0 +1,97 @@
+name: Verify DEB runtime dependencies (Ubuntu 22.04)
+on:
+  push:
+    branches: ['verify/deb-runtime-dependencies']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  deb:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install release-equivalent Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get remove -y libunwind-14-dev || true
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file cmake clang libclang-dev \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+            patchelf libudev-dev libmpv-dev libxkbcommon-dev libfuse2 \
+            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
+            libavdevice-dev libavfilter-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libx11-dev libasound2-dev libpulse-dev \
+            libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
+            libxss-dev libxtst-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
+            libwayland-dev libdbus-1-dev libjack-jackd2-0 \
+            gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-pipewire gstreamer1.0-vaapi
+          gst-inspect-1.0 --version
+          dpkg-query -W gstreamer1.0-pipewire libgstreamer1.0-0 libmpv-dev
+          gst-inspect-1.0 pipewiresrc
+      - name: Install Debian dependency tooling
+        run: sudo apt-get install -y dpkg-dev binutils
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+          key: verify-deb-22.04
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - name: Build the unchanged application and renderer
+        run: |
+          bun install --frozen-lockfile
+          cargo fetch --locked
+          bun scripts/bump-version.mjs 0.42.1-debcheck.1
+          cargo metadata --offline --format-version 1 >/dev/null
+          bun scripts/fetch-ffmpeg.mjs
+          cargo build --locked --release -p pulsar-render
+          mkdir -p src-tauri/resources
+          cp target/release/pulsar-render src-tauri/resources/
+          bun run tauri build --no-bundle
+      - name: Generate actual shared library dependencies
+        run: |
+          python3 scripts/deb/runtime-dependencies.py --output "$RUNNER_TEMP/deb-deps.json" \
+            target/release/pulsar src-tauri/resources/pulsar-render src-tauri/resources/ffmpeg
+          jq '.bundle.createUpdaterArtifacts = false' "$RUNNER_TEMP/deb-deps.json" > "$RUNNER_TEMP/deb.conf.json"
+          cat "$RUNNER_TEMP/deb.conf.json"
+      - name: Bundle with generated metadata
+        run: |
+          bun run tauri bundle --bundles deb --config "$RUNNER_TEMP/deb.conf.json"
+          shopt -s nullglob
+          debs=(target/release/bundle/deb/*.deb)
+          test "${#debs[@]}" -eq 1
+          mkdir -p dist
+          cp "${debs[0]}" dist/Pulsar_0.42.1-debcheck.1_ubuntu22.04_amd64.deb
+          dpkg-deb -f "${debs[0]}" Depends | tee dist/depends.txt
+          ! grep -F 'libmpv1 | libmpv2' dist/depends.txt
+          cp "$RUNNER_TEMP/deb-deps.json" dist/
+      - name: Install and self-test in clean matching container
+        run: |
+          deb="$(realpath dist/*.deb)"
+          docker run --rm -i -v "$deb:/Pulsar.deb:ro" ubuntu:22.04 bash -s <<'EOF'
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y --no-install-recommends /Pulsar.deb
+          for bin in /usr/bin/pulsar /usr/lib/Pulsar/resources/pulsar-render; do
+            ldd "$bin" | tee /tmp/ldd-report
+            ! grep -F 'not found' /tmp/ldd-report
+          done
+          pulsar --selftest | tee /tmp/selftest
+          ! grep -q '^FAIL' /tmp/selftest
+          grep -q '^PASS resources:' /tmp/selftest
+          grep -q '^PASS ffmpeg:' /tmp/selftest
+          grep -q '^PASS pulsar-render:' /tmp/selftest
+          grep -q '^PASS gst x264 ' /tmp/selftest
+          EOF
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: deb-runtime-deps-22.04
+          path: dist/
+          if-no-files-found: warn
+          retention-days: 14
