@@ -1,10 +1,10 @@
-name: Verify Wayland fix against original Linux packaging
+name: Verify PipeWire buffer fix in isolation
 
 # Experimental, unsigned, downloadable CI artifact. No upstream release,
 # publishing, secrets, or changes to the official multi-platform pipeline.
 on:
   push:
-    branches: ['verify/wayland-original-stack']
+    branches: ['verify/pipewire-buffer-only']
   workflow_dispatch:
 
 permissions:
@@ -52,8 +52,15 @@ jobs:
         with:
           node-version: 24
       - uses: oven-sh/setup-bun@v2
-      - name: Fetch original locked dependencies
-        run: cargo fetch --locked
+      - name: Prepare only the PipeWire buffer fix against pinned core
+        run: |
+          cargo fetch --locked
+          git clone https://github.com/PulsarDesk/pulsar-core.git "$RUNNER_TEMP/pulsar-core"
+          git -C "$RUNNER_TEMP/pulsar-core" checkout --detach 9a963742fb6b0aa89ac68d923e9d3ee84b0e8232
+          python3 scripts/appimage/prepare-pipewire-only.py "$RUNNER_TEMP/pulsar-core"
+          git -C "$RUNNER_TEMP/pulsar-core" diff --check
+          git -C "$RUNNER_TEMP/pulsar-core" diff
+          cargo metadata --offline --format-version 1 >/dev/null
       - name: Frontend checks
         run: |
           bun install --frozen-lockfile
@@ -63,7 +70,7 @@ jobs:
         run: cargo test --locked -p pulsar-capture
       - name: Stamp experimental version and fetch media resources
         run: |
-          bun scripts/bump-version.mjs 0.42.1-check.1
+          bun scripts/bump-version.mjs 0.42.1-pwcheck.1
           cargo metadata --offline --format-version 1 > /dev/null
           bun scripts/fetch-ffmpeg.mjs
           cargo build --locked --release -p pulsar-render
@@ -98,38 +105,21 @@ jobs:
               }
             }}}
           }' > "$RUNNER_TEMP/appimage.conf.json"
-      - name: Build original-style unsigned Linux packages
-        run: bun run tauri build --bundles appimage,deb --config "$RUNNER_TEMP/appimage.conf.json"
-      - name: Inspect DEB ELF requirements and package metadata
-        run: |
-          shopt -s nullglob
-          debs=(target/release/bundle/deb/*.deb)
-          test "${#debs[@]}" -eq 1
-          mkdir -p dist "$RUNNER_TEMP/deb-root"
-          cp "${debs[0]}" dist/
-          dpkg-deb -x "${debs[0]}" "$RUNNER_TEMP/deb-root"
-          {
-            dpkg-deb -f "${debs[0]}" Package Version Architecture Depends
-            for bin in "$RUNNER_TEMP/deb-root/usr/bin/pulsar" "$RUNNER_TEMP/deb-root/usr/lib/Pulsar/resources/pulsar-render"; do
-              test -f "$bin"
-              echo "=== $bin ==="
-              readelf -d "$bin" | grep NEEDED
-              ldd "$bin"
-            done
-            dpkg-query -W libmpv1 libavcodec58 libavformat58 libavutil56 libavfilter7 libavdevice58 || true
-          } | tee dist/deb-dependencies.txt
+      - name: Build original-style AppImage with buffer fix only
+        run: bun run tauri build --bundles appimage --config "$RUNNER_TEMP/appimage.conf.json"
       - name: Verify original-style AppImage
         run: |
           shopt -s nullglob
           images=(target/release/bundle/appimage/*.AppImage)
           test "${#images[@]}" -eq 1
+          mkdir -p dist
           cp "${images[0]}" dist/
           # Use the stricter test only in this validation branch.
           scripts/appimage/smoke.sh "${images[0]}" ubuntu:22.04 ubuntu:26.04
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: original-linux-stack-verification
+          name: pipewire-buffer-only-verification
           path: dist/
           if-no-files-found: warn
           retention-days: 14
