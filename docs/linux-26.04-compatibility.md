@@ -69,3 +69,29 @@ pair for the advertised codec. A native-only SDK capability expansion requires
 separate stream-selection and fallback work, not an optimistic advertisement.
 Regression tests cover NVENC with both codecs, H.264-only, VA-API and the
 software fallback.
+
+## test.2 hardware confirmation (2026-12-11)
+
+The same NVIDIA host, with original v0.42.0 client, answered
+`codecs=["h265", "h264"] encoders=["nvenc", "software"]` in 3 ms.
+A live 1080p60-target session sent video, including a switch to 720p and back,
+with zero reported residual loss, roughly 3 ms network RTT and no recurring
+PipeWire allocation failure. User intentionally disconnected the client.
+This confirms advertisement and capture, not the actual selected wire codec,
+presented FPS or total input-to-display latency.
+
+## test.3: verification only
+
+Run the four negotiation regression tests on the library target (the test.2
+binary filter ran zero tests). CI requires the expected four passes.
+Log the codec selection and successfully started Wayland capture backend,
+including the native NVENC raw-frame path, on each stream start.
+No change to selection, capture, bitrate control or codec presets.
+
+Next hardware checks: same AppImage on both machines; AMD host selftest and
+reverse-direction desktop streaming, explicit H.264 and H.265, audio, input,
+reconnect, actual client statistics. No system modifications required.
+Upstream contribution should be split: desktop capability fix independent of
+the packaging changes, and core capture/preset fixes reviewed against the
+supported GStreamer versions. Do not submit the Ubuntu-specific overlay as a
+general cross-platform compatibility guarantee.

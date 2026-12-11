@@ -3246,7 +3246,19 @@ pub(super) fn make_on_stream(
 								let _ = stats_task.try_send(DataMsg::StreamedDisplay(p));
 							}
 						}
-						if cap.is_raw_frames() {
+						// Log the selected codec and the capture path that actually started,
+						// not just the capabilities advertised before the stream.
+						let raw_frames = cap.is_raw_frames();
+						tracing::info!(
+							codec = ?gcodec,
+							encoder = if raw_frames { "nvenc" } else { genc.wire_id() },
+							backend = if raw_frames { "nvenc-sdk" } else { "gstreamer" },
+							fps_target = fps,
+							bitrate_target_kbps = bitrate,
+							window_capture = wl_window,
+							"wayland stream started"
+						);
+						if raw_frames {
 							let _ = stats_task.try_send(DataMsg::Stats(sdk_label));
 						}
 						// Store under the slot lock ONLY while still current: a session

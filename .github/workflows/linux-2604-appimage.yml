@@ -74,7 +74,7 @@ jobs:
         run: cargo test --locked -p pulsar-capture
       - name: Stamp experimental version and fetch media resources
         run: |
-          bun scripts/bump-version.mjs 0.42.1-test.2
+          bun scripts/bump-version.mjs 0.42.1-test.3
           cargo metadata --offline --format-version 1 > /dev/null
           bun scripts/fetch-ffmpeg.mjs
           cargo build --locked --release -p pulsar-render
@@ -83,7 +83,9 @@ jobs:
       - name: Test Wayland capability negotiation
         run: |
           bun run build
-          cargo test --locked --release -p pulsar-tauri --bin pulsar wayland_stream_caps
+          # caps.rs lives in the library; a binary filter silently runs zero tests.
+          cargo test --locked --release --color never -p pulsar-tauri --lib wayland_stream_caps 2>&1 | tee "$RUNNER_TEMP/wayland-caps-tests.log"
+          grep -F 'test result: ok. 4 passed; 0 failed;' "$RUNNER_TEMP/wayland-caps-tests.log"
       - name: Stage coherent GStreamer plugins
         run: |
           src="/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/gstreamer-1.0"
@@ -116,7 +118,7 @@ jobs:
           test "${#images[@]}" -eq 1
           scripts/appimage/smoke.sh "${images[0]}" ubuntu:26.04
           mkdir -p dist
-          cp "${images[0]}" dist/Pulsar_0.42.1-test.2_ubuntu26.04_amd64.AppImage
+          cp "${images[0]}" dist/Pulsar_0.42.1-test.3_ubuntu26.04_amd64.AppImage
           (cd dist && sha256sum *.AppImage > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
