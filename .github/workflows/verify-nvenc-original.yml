@@ -1,0 +1,81 @@
+name: Verify NVENC preset compatibility (original stack)
+
+# Experimental, unsigned, downloadable CI artifact. No upstream release,
+# publishing, secrets, or changes to the official multi-platform pipeline.
+on:
+  push:
+    branches: ['verify/wayland-nvenc-presets']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nvenc-legacy-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  APPIMAGE_EXTRACT_AND_RUN: '1'
+
+jobs:
+  appimage:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install release-equivalent Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get remove -y libunwind-14-dev || true
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file cmake clang libclang-dev \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+            patchelf libudev-dev libmpv-dev libxkbcommon-dev libfuse2 \
+            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
+            libavdevice-dev libavfilter-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libegl1-mesa-dev libgles2-mesa-dev libx11-dev libasound2-dev libpulse-dev \
+            libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
+            libxss-dev libxtst-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
+            libwayland-dev libdbus-1-dev libjack-jackd2-0 \
+            gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-pipewire gstreamer1.0-vaapi
+          gst-inspect-1.0 --version
+          dpkg-query -W gstreamer1.0-pipewire libgstreamer1.0-0 libmpv-dev
+          gst-inspect-1.0 pipewiresrc
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+          key: verify-original-stack-v1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - name: Fetch original locked dependencies
+        run: cargo fetch --locked
+      - name: Frontend checks
+        run: |
+          bun install --frozen-lockfile
+          bun run check
+          bun run test:unit
+      - name: Test desktop capture crate
+        run: cargo test --locked -p pulsar-capture
+      - name: Stamp experimental version and fetch media resources
+        run: |
+          bun scripts/bump-version.mjs 0.42.1-nvcheck.1
+          cargo metadata --offline --format-version 1 > /dev/null
+          bun scripts/fetch-ffmpeg.mjs
+          cargo build --locked --release -p pulsar-render
+          mkdir -p src-tauri/resources
+          cp target/release/pulsar-render src-tauri/resources/
+      - name: Test Wayland capability negotiation
+        run: |
+          bun run build
+          # caps.rs lives in the library; a binary filter silently runs zero tests.
+          cargo test --locked --release --color never -p pulsar-tauri --lib wayland_stream_caps 2>&1 | tee "$RUNNER_TEMP/wayland-caps-tests.log"
+          grep -F 'test result: ok. 4 passed; 0 failed;' "$RUNNER_TEMP/wayland-caps-tests.log"
+      - name: Test NVENC preset fragments
+        run: |
+          cargo test --locked --release --color never -p pulsar-tauri --lib gst_nvenc_preset 2>&1 | tee "$RUNNER_TEMP/nvenc-preset-tests.log"
+          grep -F 'test result: ok. 3 passed; 0 failed;' "$RUNNER_TEMP/nvenc-preset-tests.log"
