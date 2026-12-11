@@ -481,7 +481,7 @@ pub fn validated_gst_encoders() -> Vec<(pipeline::gst::GstEncoder, Vec<VCodec>)>
 /// [`validated_gst_encoders`]) — the Wayland capture must then run as a system child.
 #[cfg(target_os = "linux")]
 pub fn gst_on_system(enc: pipeline::gst::GstEncoder, codec: VCodec) -> bool {
-	gst_probe(enc, codec) == Some(GstStack::System)
+	gst_probe(enc, codec).is_some_and(|(stack, _)| stack == GstStack::System)
 }
 
 /// Which GStreamer a validated encoder runs on.
@@ -494,45 +494,83 @@ enum GstStack {
 	System,
 }
 
-/// The cached one-frame probe of one (family, codec): `None` = doesn't work anywhere.
+/// Keep the legacy fragment by default. The modern NVENC fallback is deliberately
+/// restricted to NVENC; no other encoder's settings change.
 #[cfg(target_os = "linux")]
-fn gst_probe(enc: pipeline::gst::GstEncoder, codec: VCodec) -> Option<GstStack> {
+pub(crate) fn gst_fragment_with_preset(
+	enc: pipeline::gst::GstEncoder,
+	codec: VCodec,
+	bitrate: u32,
+	fps: u32,
+	recovery: pulsar_core::service::LossRecovery,
+	modern: bool,
+) -> Option<String> {
+	let fragment = pipeline::gst::encoder_fragment_with(enc, codec, bitrate, fps, recovery)?;
+	if enc == pipeline::gst::GstEncoder::Nv && modern {
+		// The pinned core emits this exact legacy preset. Do not silently call
+		// the legacy fragment "modern" if that contract changes.
+		fragment.contains("preset=low-latency-hq ").then(|| {
+			fragment.replacen("preset=low-latency-hq ", "preset=p4 tune=ultra-low-latency ", 1)
+		})
+	} else {
+		Some(fragment)
+	}
+}
+
+/// Build the Wayland stream with exactly the preset that passed the probe.
+/// Preserve the core's defaults for all other encoders and X11 call sites.
+#[cfg(target_os = "linux")]
+pub(crate) fn gst_wayland_fragment(
+	enc: pipeline::gst::GstEncoder,
+	codec: VCodec,
+	bitrate: u32,
+	fps: u32,
+	recovery: pulsar_core::service::LossRecovery,
+) -> Option<String> {
+	let modern = enc == pipeline::gst::GstEncoder::Nv
+		&& gst_probe(enc, codec).is_some_and(|(_, modern)| modern);
+	gst_fragment_with_preset(enc, codec, bitrate, fps, recovery, modern)
+}
+
+/// The cached one-frame probe of one (family, codec): `None` = doesn't work anywhere.
+/// Cache the stack and the successful preset together.
+#[cfg(target_os = "linux")]
+fn gst_probe(enc: pipeline::gst::GstEncoder, codec: VCodec) -> Option<(GstStack, bool)> {
 	use pipeline::gst::{self, GstEncoder};
 	use std::collections::HashMap;
 	use std::sync::{Mutex, OnceLock};
-	static CACHE: OnceLock<Mutex<HashMap<(GstEncoder, VCodec), Option<GstStack>>>> =
+	static CACHE: OnceLock<Mutex<HashMap<(GstEncoder, VCodec), Option<(GstStack, bool)>>>> =
 		OnceLock::new();
 	let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
 	if let Some(&hit) = cache.lock().unwrap().get(&(enc, codec)) {
 		return hit;
 	}
-	let probe = |inspect: std::process::Command, launch: std::process::Command| {
-		enc.element(codec).is_some_and(|el| {
-			gst_element_exists(inspect, el)
-				&& gst::encoder_fragment(enc, codec, 4000, 30)
-					.is_some_and(|frag| probe_gst_pipeline(launch, &gst::probe_pipeline(&frag)))
+	let try_modern = enc == GstEncoder::Nv && pulsar_core::capture::is_wayland();
+	let probe = |inspect: std::process::Command, launch: &dyn Fn() -> Option<std::process::Command>| {
+		if !enc.element(codec).is_some_and(|el| gst_element_exists(inspect, el)) {
+			return None;
+		}
+		[false, true].into_iter().filter(|&modern| !modern || try_modern).find(|&modern| {
+			gst_fragment_with_preset(enc, codec, 4000, 30, pulsar_core::service::LossRecovery::Normal, modern)
+				.is_some_and(|frag| launch().is_some_and(|cmd| probe_gst_pipeline(cmd, &gst::probe_pipeline(&frag))))
 		})
 	};
 	let system = || {
 		probe(
 			system_gst_tool("gst-inspect-1.0"),
-			system_gst_tool(gst_launch_bin()),
+			&|| Some(system_gst_tool(gst_launch_bin())),
 		)
 	};
 	let res = match (
 		bundled_gst_tool("gst-inspect-1.0"),
 		bundled_gst_tool("gst-launch-1.0"),
 	) {
-		(Some(inspect), Some(launch)) => {
-			if probe(inspect, launch) {
-				Some(GstStack::Default)
-			} else if system() {
-				Some(GstStack::System)
-			} else {
-				None
-			}
+		(Some(inspect), Some(_)) => {
+			probe(inspect, &|| bundled_gst_tool("gst-launch-1.0"))
+				.map(|modern| (GstStack::Default, modern))
+				.or_else(|| system().map(|modern| (GstStack::System, modern)))
 		}
-		_ => system().then_some(GstStack::Default),
+		_ => system().map(|modern| (GstStack::Default, modern)),
 	};
 	tracing::info!(?enc, ?codec, ?res, "gst encoder probe");
 	cache.lock().unwrap().insert((enc, codec), res);
@@ -2312,5 +2350,44 @@ mod rkmpp_render_tests {
 		assert_eq!(dir, Some(std::path::PathBuf::from("/usr/lib/Pulsar/resources/pulsar-rkmpp")));
 		assert_eq!(rkmpp_lib_dir(std::ffi::OsStr::new("/usr/lib/Pulsar/resources/pulsar-render")), None);
 		assert_eq!(rkmpp_lib_dir(std::ffi::OsStr::new("pulsar-render")), None);
+	}
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod gst_nvenc_preset_tests {
+	use super::gst_fragment_with_preset;
+	use pulsar_core::{pipeline::{gst::{self, GstEncoder}, VCodec}, service::LossRecovery};
+
+	#[test]
+	fn gst_nvenc_preset_legacy_is_unchanged() {
+		for codec in [VCodec::H264, VCodec::H265] {
+			assert_eq!(
+				gst_fragment_with_preset(GstEncoder::Nv, codec, 12000, 60, LossRecovery::Normal, false),
+				gst::encoder_fragment(GstEncoder::Nv, codec, 12000, 60)
+			);
+		}
+	}
+
+	#[test]
+	fn gst_nvenc_preset_modern_preserves_other_properties() {
+		for codec in [VCodec::H264, VCodec::H265] {
+			let legacy = gst_fragment_with_preset(GstEncoder::Nv, codec, 12000, 60, LossRecovery::ShortGop, false).unwrap();
+			let modern = gst_fragment_with_preset(GstEncoder::Nv, codec, 12000, 60, LossRecovery::ShortGop, true).unwrap();
+			assert!(modern.contains("preset=p4 tune=ultra-low-latency"));
+			assert_eq!(modern.replace("preset=p4 tune=ultra-low-latency", "preset=low-latency-hq"), legacy);
+		}
+	}
+
+	#[test]
+	fn gst_nvenc_preset_other_encoders_are_unchanged() {
+		for enc in GstEncoder::PRIORITY.into_iter().filter(|e| *e != GstEncoder::Nv) {
+			for codec in enc.codecs() {
+				assert_eq!(
+					gst_fragment_with_preset(enc, *codec, 4000, 30, LossRecovery::Normal, true),
+					gst::encoder_fragment(enc, *codec, 4000, 30)
+				);
+			}
+		}
+		assert!(gst_fragment_with_preset(GstEncoder::Nv, VCodec::Av1, 4000, 30, LossRecovery::Normal, true).is_none());
 	}
 }

@@ -82,7 +82,18 @@ mod linux {
 
 	fn gst(enc: GstEncoder) -> Result<String, String> {
 		let frag = encoder_fragment(enc, VCodec::H264, 4000, 30).ok_or("no H.264 element")?;
-		pulsar_core::capture::self_check(&frag).map(|()| "encode ok".into())
+		match pulsar_core::capture::self_check(&frag) {
+			Ok(()) => Ok("encode ok".into()),
+			Err(legacy) if enc == GstEncoder::Nv => {
+				let modern = crate::process::gst_fragment_with_preset(
+					enc, VCodec::H264, 4000, 30, pulsar_core::service::LossRecovery::Normal, true,
+				).ok_or_else(|| legacy.clone())?;
+				pulsar_core::capture::self_check(&modern)
+					.map(|()| "encode ok (modern NVENC preset)".into())
+					.map_err(|e| format!("legacy: {legacy}; modern: {e}"))
+			}
+			Err(e) => Err(e),
+		}
 	}
 
 	pub fn run() -> i32 {

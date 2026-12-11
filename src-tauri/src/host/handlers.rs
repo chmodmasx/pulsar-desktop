@@ -3037,7 +3037,7 @@ pub(super) fn make_on_stream(
 			let (genc, gcodec) = crate::process::pick_gst(&validated, &enc_pref, &req.codec)
 				.unwrap_or((pipeline::gst::GstEncoder::X264, pipeline::VCodec::H264));
 			let fragment =
-				pipeline::gst::encoder_fragment_with(genc, gcodec, bitrate, fps, req.loss_recovery)
+				crate::process::gst_wayland_fragment(genc, gcodec, bitrate, fps, req.loss_recovery)
 					.unwrap_or_else(|| {
 						pipeline::gst::encoder_fragment_with(
 							pipeline::gst::GstEncoder::X264,
