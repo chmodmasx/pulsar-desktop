@@ -1,0 +1,122 @@
+name: Linux 26.04 compatibility AppImage
+
+# Experimental, unsigned, downloadable CI artifact. No upstream release,
+# publishing, secrets, or changes to the official multi-platform pipeline.
+on:
+  push:
+    branches: ['fix/linux-wayland-26.04']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-2604-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  APPIMAGE_EXTRACT_AND_RUN: '1'
+
+jobs:
+  appimage:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install modern multimedia and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file cmake clang libclang-dev \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+            patchelf libudev-dev libmpv-dev libxkbcommon-dev libfuse2t64 \
+            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
+            libavdevice-dev libavfilter-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libegl-dev libgles-dev libx11-dev libasound2-dev libpulse-dev \
+            libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
+            libxss-dev libxtst-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
+            libwayland-dev libdbus-1-dev libjack-jackd2-0 \
+            gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-pipewire
+          gst-inspect-1.0 --version
+          dpkg-query -W gstreamer1.0-pipewire libgstreamer1.0-0 libmpv-dev
+          gst-inspect-1.0 pipewiresrc
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+          key: linux-2604-modern-core-v1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - name: Fetch locked dependencies and prepare isolated core
+        run: |
+          cargo fetch --locked
+          core="$RUNNER_TEMP/pulsar-core"
+          git init "$core"
+          git -C "$core" remote add origin https://github.com/PulsarDesk/pulsar-core
+          git -C "$core" fetch --depth=1 origin 9a963742fb6b0aa89ac68d923e9d3ee84b0e8232
+          git -C "$core" checkout --detach FETCH_HEAD
+          python3 scripts/appimage/prepare-modern-core.py "$core"
+          git -C "$core" diff --check
+          git -C "$core" diff
+          cargo metadata --offline --format-version 1 > "$RUNNER_TEMP/metadata.json"
+          cargo metadata --locked --offline --format-version 1 > /dev/null
+          git diff -- Cargo.lock
+      - name: Frontend checks
+        run: |
+          bun install --frozen-lockfile
+          bun run check
+          bun run test:unit
+      - name: Test desktop capture crate
+        run: cargo test --locked -p pulsar-capture
+      - name: Stamp experimental version and fetch media resources
+        run: |
+          bun scripts/bump-version.mjs 0.42.1-test.1
+          cargo metadata --offline --format-version 1 > /dev/null
+          bun scripts/fetch-ffmpeg.mjs
+          cargo build --locked --release -p pulsar-render
+          mkdir -p src-tauri/resources
+          cp target/release/pulsar-render src-tauri/resources/
+      - name: Stage coherent GStreamer plugins
+        run: |
+          src="/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/gstreamer-1.0"
+          dst="$RUNNER_TEMP/gst-plugins"
+          mkdir -p "$dst"
+          for p in coreelements videoconvertscale videotestsrc pipewire x264 videoparsersbad rtp udp; do
+            cp "$src/libgst$p.so" "$dst/"
+          done
+          for p in nvcodec va vaapi; do
+            if [ -f "$src/libgst$p.so" ]; then cp "$src/libgst$p.so" "$dst/"; else echo "::notice::Optional plugin $p unavailable"; fi
+          done
+          echo "GSTREAMER_PLUGINS_DIR=$dst" >> "$GITHUB_ENV"
+          jack="$(readlink -f "/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)/libjack.so.0")"
+          test -f "$jack"
+          jq -n --arg jack "$jack" '{
+            bundle: {createUpdaterArtifacts: false, linux: {appimage: {
+              bundleMediaFramework: true, files: {
+                "/usr/bin/gst-launch-1.0": "/usr/bin/gst-launch-1.0",
+                "/usr/bin/gst-inspect-1.0": "/usr/bin/gst-inspect-1.0",
+                "/usr/lib/libjack.so.0": $jack
+              }
+            }}}
+          }' > "$RUNNER_TEMP/appimage.conf.json"
+      - name: Build unsigned AppImage
+        run: bun run tauri build --bundles appimage --config "$RUNNER_TEMP/appimage.conf.json"
+      - name: Verify AppImage on matching distribution
+        run: |
+          shopt -s nullglob
+          images=(target/release/bundle/appimage/*.AppImage)
+          test "${#images[@]}" -eq 1
+          scripts/appimage/smoke.sh "${images[0]}" ubuntu:26.04
+          mkdir -p dist
+          cp "${images[0]}" dist/Pulsar_0.42.1-test.1_ubuntu26.04_amd64.AppImage
+          (cd dist && sha256sum *.AppImage > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pulsar-ubuntu26.04-amd64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
