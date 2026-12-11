@@ -43,3 +43,29 @@ References:
 - https://invent.kde.org/plasma/kwin/-/merge_requests/5502
 - https://gstreamer.freedesktop.org/documentation/nvcodec/nvh264enc.html
 - https://github.com/PulsarDesk/pulsar-desktop/issues/23
+
+## test.1 real hardware result (2026-12-11)
+
+On NVIDIA RTX 3090, driver 620.73.04, Plasma 6.6.7, PipeWire 1.6.2:
+the rebuilt AppImage passed H.264/H.265 GStreamer NVENC probes, built the
+1920x1080 raw-frame SDK encoder, sent real video packets and performed RFI.
+No buffer-allocation error appeared in the supplied session excerpt. Client
+reported about 3 ms RTT, with 0% residual loss. Displayed FPS, end-to-end latency,
+visual quality and AMD-host capture still require direct testing.
+
+## test.2: capability negotiation
+
+The startup list merges FFmpeg and GStreamer codecs into one encoder record
+while retaining the original backend string. The Wayland filter then excluded
+a family that had actually passed GStreamer validation (observed: only software
+H.264 advertised despite successful NVENC H.264/H.265 probes).
+
+Store a separate internal Wayland snapshot from the validated GStreamer list,
+and use the same helper before and after startup probing. No change to the
+frontend schema, SDK encoder, stream selection, presets or transport.
+Conservative: do not advertise AV1 or HEVC solely on the strength of an FFmpeg
+or SDK probe; the current Wayland selector still needs a compatible GstEncoder
+pair for the advertised codec. A native-only SDK capability expansion requires
+separate stream-selection and fallback work, not an optimistic advertisement.
+Regression tests cover NVENC with both codecs, H.264-only, VA-API and the
+software fallback.
