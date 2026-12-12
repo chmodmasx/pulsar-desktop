@@ -240,7 +240,11 @@ pub(crate) fn begin_paired_screen(
 	if !TrustStore::load(&store_path(app)).is_trusted(&key) {
 		return None;
 	}
-	SCREEN_CONSENT.lock().unwrap_or_else(|e| e.into_inner()).begin(key, display)
+	let result = SCREEN_CONSENT.lock().unwrap_or_else(|e| e.into_inner()).begin(key, display);
+	if let Some((_, ref token)) = result {
+		tracing::info!(restoring = token.is_some(), "paired screen: requesting portal consent");
+	}
+	result
 }
 
 #[cfg(target_os = "linux")]
@@ -256,6 +260,7 @@ pub(crate) fn finish_paired_screen(
 ) {
 	let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 	if TrustStore::load(&store_path(app)).is_trusted(&crate::paired_screen::Registry::key(lease)) {
+		tracing::info!(portal_grant = token.is_some(), monitor_identified = display.is_some(), "paired screen: portal consent result");
 		SCREEN_CONSENT.lock().unwrap_or_else(|e| e.into_inner()).finish(lease, display, token);
 	}
 }

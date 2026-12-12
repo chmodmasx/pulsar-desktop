@@ -45,8 +45,9 @@
 	let rememberDev = $state<PairedDevice | null>(null);
 	async function setRemember(d: PairedDevice, enabled: boolean) {
 		rememberDev = null;
-		await api.setPairedScreenRemember(d.key, enabled).catch(() => false);
+		const changed = await api.setPairedScreenRemember(d.key, enabled).catch(() => false);
 		await refresh();
+		if (!changed) console.warn('Could not change screen-sharing consent');
 	}
 
 	const fmt = (ms: number) => (ms ? new Date(ms).toLocaleString(i18n.lang) : '—');
@@ -71,7 +72,7 @@
 					</div>
 					{#if typeof d.rememberScreen === 'boolean'}
 						<button class="btn btn-ghost" aria-pressed={d.rememberScreen}
-							aria-label={`${t('settings.pairedRememberScreen')}: ${d.name || d.id}`}
+							aria-label={`${t(d.rememberScreen ? 'settings.pairedForgetScreen' : 'settings.pairedRememberScreen')}: ${d.name || d.id}`}
 							onclick={() => d.rememberScreen ? setRemember(d, false) : (rememberDev = d)}>
 							{t(d.rememberScreen ? 'settings.pairedForgetScreen' : 'settings.pairedRememberScreen')}
 						</button>

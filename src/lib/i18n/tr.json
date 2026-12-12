@@ -878,7 +878,7 @@
 	"settings.pairedEmpty": "Eşleşmiş cihaz yok.",
 	"settings.pairedRememberScreen": "Ekran paylaşımını hatırla",
 	"settings.pairedForgetScreen": "Ekran paylaşımını unut",
-	"settings.pairedRememberConfirm": "Pulsar çalışırken {name} cihazının masaüstü portalı tarafından verilen ekran paylaşım iznini yeniden kullanmasına izin verilsin mi? İlk paylaşım yine onayınızı gerektirir. Bu seçeneği istediğiniz zaman kapatabilirsiniz.",
+	"settings.pairedRememberConfirm": "Pulsar çalışırken {name} cihazının ekran paylaşım iznini yeniden kullanmasına izin verilsin mi? Masaüstü neyin paylaşılacağını sorduğunda hatırlama veya geri yükleme seçeneğini işaretleyin. Bu cihazın iznini buradan istediğiniz zaman geri alabilirsiniz.",
 	"settings.pairedRevoke": "Kaldır",
 	"settings.pairedRevokeTitle": "Eşleşmeyi kaldır",
 	"settings.pairedRevokeConfirm": "{name} eşleşmesi kaldırılsın mı? Bu cihaz bir sonraki bağlantıda yine şifre isteyecek.",
