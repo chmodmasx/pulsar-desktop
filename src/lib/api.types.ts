@@ -236,6 +236,8 @@ export interface PairedDevice {
 	id: string;
 	pairedAt: number;
 	lastSeen: number;
+	/** Linux Wayland only; null on other platforms. */
+	rememberScreen?: boolean | null;
 }
 
 /** One pen sample for `inputPen` (PointerEvent `pointerType === 'pen'`). Positions are

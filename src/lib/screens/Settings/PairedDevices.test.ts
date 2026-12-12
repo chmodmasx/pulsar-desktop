@@ -13,6 +13,22 @@ describe('Settings → Güvenlik → paired devices', () => {
 		expect(screen.getByText('Salon Laptopu')).toBeInTheDocument();
 	});
 
+	it('requires explicit confirmation for remembering screen consent and allows disabling it', async () => {
+		render(PairedDevices);
+		const name = 'Ekran paylaşımını hatırla: Salon Laptopu';
+		const button = await screen.findByRole('button', { name });
+		expect(button).toHaveAttribute('aria-pressed', 'false');
+		await fireEvent.click(button);
+		const dialog = await screen.findByRole('dialog', { name: 'Ekran paylaşımını hatırla' });
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'İptal' }));
+		expect(button).toHaveAttribute('aria-pressed', 'false');
+		await fireEvent.click(button);
+		await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Ekran paylaşımını hatırla' }));
+		expect(await screen.findByRole('button', { name, pressed: true })).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name, pressed: true }));
+		expect(await screen.findByRole('button', { name, pressed: false })).toBeInTheDocument();
+	});
+
 	it('lists the paired clients and revokes one after confirming', async () => {
 		render(PairedDevices);
 		expect(await screen.findByText('Salon Laptopu')).toBeInTheDocument();

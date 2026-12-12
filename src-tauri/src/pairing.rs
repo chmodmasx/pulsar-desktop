@@ -226,6 +226,80 @@ pub(crate) fn pair_decision(via: AuthVia) -> PairDecision {
 /// Serializes read-modify-write of the store file.
 static STORE_LOCK: Mutex<()> = Mutex::new(());
 
+// All access follows STORE_LOCK -> SCREEN_CONSENT, so a trust-store change and
+// its consent revocation cannot race a new lease. No token reaches the UI.
+#[cfg(target_os = "linux")]
+static SCREEN_CONSENT: std::sync::LazyLock<Mutex<crate::paired_screen::Registry>> =
+	std::sync::LazyLock::new(|| Mutex::new(crate::paired_screen::Registry::default()));
+
+#[cfg(target_os = "linux")]
+pub(crate) fn begin_paired_screen(
+	app: &AppHandle, key: [u8; 32], display: u32,
+) -> Option<(crate::paired_screen::Lease, Option<String>)> {
+	let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+	if !TrustStore::load(&store_path(app)).is_trusted(&key) {
+		return None;
+	}
+	SCREEN_CONSENT.lock().unwrap_or_else(|e| e.into_inner()).begin(key, display)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn paired_screen_valid(app: &AppHandle, lease: crate::paired_screen::Lease) -> bool {
+	let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+	TrustStore::load(&store_path(app)).is_trusted(&crate::paired_screen::Registry::key(lease))
+		&& SCREEN_CONSENT.lock().unwrap_or_else(|e| e.into_inner()).valid(lease)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn finish_paired_screen(
+	app: &AppHandle, lease: crate::paired_screen::Lease, display: Option<u32>, token: Option<String>,
+) {
+	let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+	if TrustStore::load(&store_path(app)).is_trusted(&crate::paired_screen::Registry::key(lease)) {
+		SCREEN_CONSENT.lock().unwrap_or_else(|e| e.into_inner()).finish(lease, display, token);
+	}
+}
+
+fn remember_screen_status(key: &str) -> Option<bool> {
+	#[cfg(target_os = "linux")]
+	if pulsar_core::capture::is_wayland() {
+		return parse_key(key).map(|key| SCREEN_CONSENT.lock().unwrap_or_else(|e| e.into_inner()).enabled(&key));
+	}
+	let _ = key;
+	None
+}
+
+/// Local Settings only. Pairing itself never grants this additional permission.
+#[tauri::command]
+pub(crate) fn set_paired_screen_remember(
+	app: AppHandle, window: tauri::WebviewWindow, key: String, enabled: bool,
+) -> bool {
+	if window.label() != "main" {
+		return false;
+	}
+	#[cfg(target_os = "linux")]
+	{
+		if !pulsar_core::capture::is_wayland() {
+			return false;
+		}
+		let Some(key) = parse_key(&key) else { return false };
+		{
+			let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+			if !TrustStore::load(&store_path(&app)).is_trusted(&key) {
+				return false;
+			}
+			SCREEN_CONSENT.lock().unwrap_or_else(|e| e.into_inner()).set(key, enabled);
+		}
+		let _ = app.emit("paired-devices-changed", ());
+		true
+	}
+	#[cfg(not(target_os = "linux"))]
+	{
+		let _ = (app, key, enabled);
+		false
+	}
+}
+
 fn store_path(app: &AppHandle) -> PathBuf {
 	crate::util::data_dir(app).join("paired_devices.json")
 }
@@ -258,7 +332,14 @@ fn add(app: &AppHandle, key: &[u8; 32], name: &str, id: &str) {
 	{
 		let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 		let mut s = TrustStore::load(&path);
-		s.add(key, name, id, now_ms());
+		let fresh = s.add(key, name, id, now_ms());
+		#[cfg(target_os = "linux")]
+		{
+			let mut consent = SCREEN_CONSENT.lock().unwrap_or_else(|e| e.into_inner());
+			if fresh { consent.set(*key, false); }
+			consent.retain(|k| s.is_trusted(k));
+		}
+		let _ = fresh;
 		s.save(&path);
 	}
 	tracing::info!(%id, "pairing: client key trusted");
@@ -273,6 +354,10 @@ fn remove(app: &AppHandle, key_hex: &str) -> bool {
 		let mut s = TrustStore::load(&path);
 		let removed = s.remove_hex(key_hex);
 		if removed {
+			#[cfg(target_os = "linux")]
+			if let Some(key) = parse_key(key_hex) {
+				SCREEN_CONSENT.lock().unwrap_or_else(|e| e.into_inner()).set(key, false);
+			}
 			s.save(&path);
 		}
 		removed
@@ -313,6 +398,7 @@ pub(crate) struct PairedView {
 	id: String,
 	paired_at: u64,
 	last_seen: u64,
+	remember_screen: Option<bool>,
 }
 
 #[tauri::command]
@@ -322,6 +408,7 @@ pub(crate) fn list_paired_devices(app: AppHandle) -> Vec<PairedView> {
 		.devices
 		.into_iter()
 		.map(|d| PairedView {
+			remember_screen: remember_screen_status(&d.key),
 			fingerprint: d
 				.key
 				.get(..16)

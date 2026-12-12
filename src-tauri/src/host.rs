@@ -905,11 +905,8 @@ pub(crate) async fn bring_online(
 			let incoming = incoming.clone();
 			let host_out = host_out.clone();
 			let active = active.clone();
-			// PER-SESSION restore token (was a shared AppState clone): start each new
-			// incoming connection with `None` so the Wayland ScreenCast picker prompts
-			// on EVERY new connection (re-consent per remote viewer). The token the
-			// portal returns is still reused WITHIN this session for re-streams
-			// (resolution/codec/monitor changes) so those don't re-prompt.
+			// Keep per-session consent by default. Only an explicitly opted-in paired
+			// peer can use the separate application-lifetime permission registry.
 			#[cfg(target_os = "linux")]
 			let restore_token: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 			// Per-session too: which client request the portal picker was last answered for
@@ -1732,6 +1729,8 @@ pub(crate) async fn bring_online(
 					media_sent.clone(),
 					#[cfg(target_os = "linux")]
 					restore_token.clone(),
+					#[cfg(target_os = "linux")]
+					peer_pubkey.filter(|_| matches!(auth_via, crate::pairing::AuthVia::Paired | crate::pairing::AuthVia::PreAuth)),
 					#[cfg(target_os = "linux")]
 					wayland_pick.clone(),
 					#[cfg(target_os = "linux")]

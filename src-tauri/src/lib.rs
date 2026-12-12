@@ -138,6 +138,8 @@ mod ui_start;
 mod winpin;
 mod winalpha;
 mod pairing;
+#[cfg(any(target_os = "linux", test))]
+mod paired_screen;
 mod pkg_update;
 mod update_guard;
 mod util;
@@ -1073,6 +1075,7 @@ pub fn run() {
 			shared_mode::shared_peers_get,
 			shared_mode::shared_peers_set,
 			pairing::revoke_paired_device,
+			pairing::set_paired_screen_remember,
 			device_creds::device_creds,
 			device_creds::get_device_password,
 			device_creds::set_device_password,

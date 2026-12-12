@@ -42,6 +42,13 @@
 		await refresh();
 	}
 
+	let rememberDev = $state<PairedDevice | null>(null);
+	async function setRemember(d: PairedDevice, enabled: boolean) {
+		rememberDev = null;
+		await api.setPairedScreenRemember(d.key, enabled).catch(() => false);
+		await refresh();
+	}
+
 	const fmt = (ms: number) => (ms ? new Date(ms).toLocaleString(i18n.lang) : '—');
 </script>
 
@@ -62,6 +69,13 @@
 							{#if d.lastSeen}· {t('settings.pairedLastSeen', { d: fmt(d.lastSeen) })}{/if}
 						</span>
 					</div>
+					{#if typeof d.rememberScreen === 'boolean'}
+						<button class="btn btn-ghost" aria-pressed={d.rememberScreen}
+							aria-label={`${t('settings.pairedRememberScreen')}: ${d.name || d.id}`}
+							onclick={() => d.rememberScreen ? setRemember(d, false) : (rememberDev = d)}>
+							{t(d.rememberScreen ? 'settings.pairedForgetScreen' : 'settings.pairedRememberScreen')}
+						</button>
+					{/if}
 					<button class="btn btn-ghost" aria-label={`${t('settings.pairedRevoke')}: ${d.name || d.id}`} onclick={() => (confirmDev = d)}>
 						{t('settings.pairedRevoke')}
 					</button>
@@ -70,6 +84,16 @@
 		</ul>
 	{/if}
 </div>
+
+{#if rememberDev}
+	<Modal title={t('settings.pairedRememberScreen')} onClose={() => (rememberDev = null)}>
+		<p class="confirm">{t('settings.pairedRememberConfirm', { name: rememberDev.name || rememberDev.id })}</p>
+		<div class="cacts">
+			<button class="btn btn-ghost" onclick={() => (rememberDev = null)}>{t('pw.cancel')}</button>
+			<button class="btn btn-primary" onclick={() => rememberDev && setRemember(rememberDev, true)}>{t('settings.pairedRememberScreen')}</button>
+		</div>
+	</Modal>
+{/if}
 
 {#if confirmDev}
 	<Modal title={t('settings.pairedRevokeTitle')} onClose={() => (confirmDev = null)}>

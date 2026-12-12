@@ -2388,6 +2388,7 @@ pub(super) fn make_on_stream(
 	pace_loss: Arc<std::sync::atomic::AtomicU64>,
 	media_sent: Arc<pulsar_core::service::media::MediaSendStats>,
 	#[cfg(target_os = "linux")] restore_token: Arc<Mutex<Option<String>>>,
+	#[cfg(target_os = "linux")] paired_screen_key: Option<[u8; 32]>,
 	// Wayland: the request the portal picker was last answered for + the monitor it streams
 	// (per session, beside `restore_token`).
 	#[cfg(target_os = "linux")] wayland_pick: Arc<Mutex<crate::process::WaylandPick>>,
@@ -3080,33 +3081,9 @@ pub(super) fn make_on_stream(
 				*wl_window_token.lock().unwrap() = None;
 				pulsar_core::capture::Source::Screen
 			};
-			// The token of the kind being opened (both live for this session only; a new
-			// connection opens the dialog again).
+			// Windows always remain session-local. Monitor permission is taken only
+			// inside the current capture task, after the previous capture stops.
 			let token_slot = if wl_window { wl_window_token.clone() } else { restore_token.clone() };
-			// Screen casts: the portal can't be told which monitor to share: its restore token
-			// silently brings the last pick back. When the client asks for a different monitor
-			// than the one the last portal pick showed, drop the token so the picker opens again
-			// and the person at the host chooses (the dialog decides). Only for a NEW request: a
-			// re-stream of the request already answered restores silently even when the host
-			// person picked another monitor. Untested on Wayland hardware.
-			let token = if wl_window {
-				token_slot.lock().unwrap().clone()
-			} else {
-				let monitors = pulsar_core::displays::count();
-				let last = *wayland_pick.lock().unwrap();
-				if crate::process::wayland_wants_repick(req.display_idx, last, monitors) {
-					tracing::info!(
-						requested = req.display_idx,
-						?last,
-						"wayland: another monitor requested — re-opening the portal picker"
-					);
-					None
-				} else {
-					token_slot.lock().unwrap().clone()
-				}
-			};
-			// No token = the picker dialog shows: its answer belongs to THIS request.
-			let picker_shown = token.is_none();
 			let requested_idx = req.display_idx;
 			let wayland_pick = wayland_pick.clone();
 			// NVIDIA host: the NVENC SDK encoder on the portal's raw frames (reference-frame
@@ -3185,6 +3162,30 @@ pub(super) fn make_on_stream(
 				if let Some(p) = prev {
 					p.stop().await;
 				}
+				if cap_gen.load(Ordering::SeqCst) != gen {
+					return;
+				}
+				let remembered = if wl_window {
+					None
+				} else {
+					paired_screen_key.and_then(|key| crate::pairing::begin_paired_screen(&app_h_task, key, requested_idx))
+				};
+				let (lease, token) = match remembered {
+					Some((lease, token)) => {
+						// The registry owns the single-use token. Do not duplicate it
+						// in the session slot or keep a pre-opt-in token.
+						restore_token.lock().unwrap().take();
+						(Some(lease), token)
+					}
+					None => {
+						let mut token = restore_token.lock().unwrap();
+						let repick = !wl_window && crate::process::wayland_wants_repick(
+							requested_idx, *wayland_pick.lock().unwrap(), pulsar_core::displays::count(),
+						);
+						if repick { token.take(); (None, None) } else { (None, token.take()) }
+					}
+				};
+				let picker_shown = token.is_none();
 				// The portal screen-picker inside capture::start can stay open for
 				// seconds. If the session tears down meanwhile (both the disconnect
 				// cleanup and the abort guard bump cap_gen), drop the start future
@@ -3215,9 +3216,13 @@ pub(super) fn make_on_stream(
 				let Some(start_res) = started else { return };
 				match start_res {
 					Ok((cap, new_token)) => {
-						if let Some(t) = new_token {
-							*restore_token.lock().unwrap() = Some(t);
+						// A host-side revocation while the portal was open invalidates
+						// the lease. Do not keep that capture or its renewed token.
+						if lease.is_some_and(|l| !crate::pairing::paired_screen_valid(&app_h_task, l)) {
+							cap.stop().await;
+							return;
 						}
+						let mut picked_for_remember = None;
 						// Which monitor the portal pick actually streams (its geometry in the
 						// output layout), for the next re-stream's repick decision. Screen casts
 						// only: a window cast has no monitor (and its own token).
@@ -3228,6 +3233,7 @@ pub(super) fn make_on_stream(
 									pulsar_core::displays::index_of_rect(&pulsar_core::displays::list(), x, y, w, h)
 								})
 								.map(|p| p as u32);
+							picked_for_remember = picked;
 							{
 								let mut pick = wayland_pick.lock().unwrap();
 								if picker_shown || pick.requested.is_none() {
@@ -3265,6 +3271,13 @@ pub(super) fn make_on_stream(
 						if let Some(c) = stale {
 							c.stop().await;
 							return;
+						}
+						if let Some(lease) = lease {
+							// Only the portal's renewed grant for a known display is
+							// eligible for a future connection. Missing token = ask again.
+							crate::pairing::finish_paired_screen(&app_h_task, lease, picked_for_remember, new_token);
+						} else {
+							*restore_token.lock().unwrap() = new_token;
 						}
 						let _ = app_h_task.emit(
 							"session",
