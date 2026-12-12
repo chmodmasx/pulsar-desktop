@@ -74,7 +74,7 @@ jobs:
         run: cargo test --locked -p pulsar-capture
       - name: Stamp paired-consent test version and fetch media resources
         run: |
-          bun scripts/bump-version.mjs 0.42.1-paircheck.2
+          bun scripts/bump-version.mjs 0.42.1-paircheck.3
           cargo metadata --offline --format-version 1 > /dev/null
           bun scripts/fetch-ffmpeg.mjs
           cargo build --locked --release -p pulsar-render
@@ -123,7 +123,7 @@ jobs:
           test "${#images[@]}" -eq 1
           scripts/appimage/smoke.sh "${images[0]}" ubuntu:26.04
           mkdir -p dist
-          cp "${images[0]}" dist/Pulsar_0.42.1-paircheck.2_ubuntu26.04_amd64.AppImage
+          cp "${images[0]}" dist/Pulsar_0.42.1-paircheck.3_ubuntu26.04_amd64.AppImage
           (cd dist && sha256sum *.AppImage > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:

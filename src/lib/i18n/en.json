@@ -877,6 +877,7 @@
 	"settings.pairedDesc": "These devices connect without a password or approval (2FA code still asked if on).",
 	"settings.pairedEmpty": "No paired devices.",
 	"settings.pairedRememberScreen": "Remember screen sharing",
+	"settings.pairedRememberDesc": "Requires permission from your desktop. Applies only while Pulsar is running.",
 	"settings.pairedForgetScreen": "Forget screen sharing",
 	"settings.pairedRememberConfirm": "Allow {name} to reuse a screen-sharing permission while Pulsar is running? When the desktop asks what to share, choose its remember or restore option. You can withdraw this device’s permission here at any time.",
 	"settings.pairedRevoke": "Remove",

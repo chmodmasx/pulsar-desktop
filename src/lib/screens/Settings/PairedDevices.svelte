@@ -61,25 +61,34 @@
 		<ul class="plist">
 			{#each list as d (d.key)}
 				<li>
-					<div class="pic"><Icon name="link" size={16} /></div>
-					<div class="who">
-						<b>{d.name || d.id}</b>
-						<span class="mono selectable">{d.id} · {d.fingerprint}</span>
-						<span>
-							{t('settings.pairedSince', { d: fmt(d.pairedAt) })}
-							{#if d.lastSeen}· {t('settings.pairedLastSeen', { d: fmt(d.lastSeen) })}{/if}
-						</span>
+					<div class="device-head">
+						<div class="pic"><Icon name="link" size={16} /></div>
+						<div class="who">
+							<b>{d.name || d.id}</b>
+							<span class="mono selectable">{d.id} · {d.fingerprint}</span>
+							<span>
+								{t('settings.pairedSince', { d: fmt(d.pairedAt) })}
+								{#if d.lastSeen}· {t('settings.pairedLastSeen', { d: fmt(d.lastSeen) })}{/if}
+							</span>
+						</div>
+						<button class="btn btn-ghost" aria-label={`${t('settings.pairedRevoke')}: ${d.name || d.id}`} onclick={() => (confirmDev = d)}>
+							{t('settings.pairedRevoke')}
+						</button>
 					</div>
 					{#if typeof d.rememberScreen === 'boolean'}
-						<button class="btn btn-ghost" aria-pressed={d.rememberScreen}
-							aria-label={`${t(d.rememberScreen ? 'settings.pairedForgetScreen' : 'settings.pairedRememberScreen')}: ${d.name || d.id}`}
-							onclick={() => d.rememberScreen ? setRemember(d, false) : (rememberDev = d)}>
-							{t(d.rememberScreen ? 'settings.pairedForgetScreen' : 'settings.pairedRememberScreen')}
-						</button>
+						<div class="screen-permission">
+							<div class="st">
+								<b>{t('settings.pairedRememberScreen')}</b>
+								<span>{t('settings.pairedRememberDesc')}</span>
+							</div>
+							<button class="toggle" class:on={d.rememberScreen}
+								aria-pressed={d.rememberScreen}
+								aria-label={`${t('settings.pairedRememberScreen')}: ${d.name || d.id}`}
+								onclick={() => d.rememberScreen ? setRemember(d, false) : (rememberDev = d)}>
+								<span class="knob"></span>
+							</button>
+						</div>
 					{/if}
-					<button class="btn btn-ghost" aria-label={`${t('settings.pairedRevoke')}: ${d.name || d.id}`} onclick={() => (confirmDev = d)}>
-						{t('settings.pairedRevoke')}
-					</button>
 				</li>
 			{/each}
 		</ul>
@@ -157,12 +166,37 @@
 	}
 	.plist li {
 		display: flex;
-		align-items: center;
+		flex-direction: column;
+		align-items: stretch;
 		gap: 12px;
 		padding: 10px 12px;
 		border: 1px solid var(--border);
 		border-radius: 10px;
 		background: var(--surface);
+	}
+	.device-head {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		min-width: 0;
+	}
+	.screen-permission {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		padding-top: 12px;
+		border-top: 1px solid var(--border);
+	}
+	.screen-permission .st {
+		flex: 1;
+		min-width: 0;
+	}
+	.screen-permission .st b {
+		font-size: 13px;
+	}
+	.screen-permission .toggle {
+		flex: none;
 	}
 	.pic {
 		width: 32px;

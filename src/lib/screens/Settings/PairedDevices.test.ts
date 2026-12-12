@@ -24,9 +24,8 @@ describe('Settings → Güvenlik → paired devices', () => {
 		expect(button).toHaveAttribute('aria-pressed', 'false');
 		await fireEvent.click(button);
 		await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Ekran paylaşımını hatırla' }));
-		const forgetName = 'Ekran paylaşımını unut: Salon Laptopu';
-		expect(await screen.findByRole('button', { name: forgetName, pressed: true })).toBeInTheDocument();
-		await fireEvent.click(screen.getByRole('button', { name: forgetName, pressed: true }));
+		expect(await screen.findByRole('button', { name, pressed: true })).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name, pressed: true }));
 		expect(await screen.findByRole('button', { name, pressed: false })).toBeInTheDocument();
 	});
 
