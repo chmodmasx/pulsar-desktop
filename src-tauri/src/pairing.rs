@@ -260,7 +260,9 @@ pub(crate) fn finish_paired_screen(
 ) {
 	let _g = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 	if TrustStore::load(&store_path(app)).is_trusted(&crate::paired_screen::Registry::key(lease)) {
-		tracing::info!(portal_grant = token.is_some(), monitor_identified = display.is_some(), "paired screen: portal consent result");
+		let monitor_identified = display.is_some();
+		let portal_grant = token.is_some();
+		tracing::info!(portal_grant, monitor_identified, "paired screen: portal consent result");
 		SCREEN_CONSENT.lock().unwrap_or_else(|e| e.into_inner()).finish(lease, display, token);
 	}
 }
